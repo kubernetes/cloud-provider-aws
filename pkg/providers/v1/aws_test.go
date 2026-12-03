@@ -3870,6 +3870,11 @@ func (m *MockedEC2API) DescribeAvailabilityZones(ctx context.Context, input *ec2
 	return args.Get(0).(*ec2.DescribeAvailabilityZonesOutput), args.Error(1)
 }
 
+func (m *MockedEC2API) DescribeSecurityGroups(ctx context.Context, input *ec2.DescribeSecurityGroupsInput, optFns ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error) {
+	args := m.Called(input)
+	return args.Get(0).(*ec2.DescribeSecurityGroupsOutput), args.Error(1)
+}
+
 func newMockedEC2API() *MockedEC2API {
 	return &MockedEC2API{}
 }
