@@ -28,6 +28,7 @@ import (
 	"k8s.io/client-go/informers"
 	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 	awsv1 "k8s.io/cloud-provider-aws/pkg/providers/v1"
 	"k8s.io/cloud-provider-aws/pkg/providers/v1/config"
@@ -349,6 +350,67 @@ func syncNodeStore(nodeinformer coreinformers.NodeInformer, f *fake.Clientset) e
 		newElems = append(newElems, &nodes.Items[i])
 	}
 	return nodeinformer.Informer().GetStore().Replace(newElems, "newRV")
+}
+
+func TestDeleteNode(t *testing.T) {
+	awsServices := awsv1.NewFakeAWSServices(TestClusterID)
+	fakeAws, _ := awsv1.NewAWSCloud(config.CloudConfig{}, awsServices)
+
+	testNode := &v1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node0"},
+		Spec:       v1.NodeSpec{ProviderID: "i-0001"},
+	}
+	testcases := []struct {
+		name      string
+		obj       interface{}
+		wantQueue bool
+	}{
+		{
+			name:      "node",
+			obj:       testNode,
+			wantQueue: true,
+		},
+		{
+			name:      "tombstone with a node",
+			obj:       cache.DeletedFinalStateUnknown{Key: "node0", Obj: testNode},
+			wantQueue: true,
+		},
+		{
+			name: "tombstone with another object",
+			obj:  cache.DeletedFinalStateUnknown{Key: "default/pod0", Obj: &v1.Pod{}},
+		},
+		{
+			name: "unknown object",
+			obj:  &v1.Pod{},
+		},
+	}
+	for _, testcase := range testcases {
+		t.Run(testcase.name, func(t *testing.T) {
+			clientset := fake.NewSimpleClientset()
+			nodeInformer := informers.NewSharedInformerFactory(clientset, time.Second).Core().V1().Nodes()
+			tc, err := NewTaggingController(nodeInformer, clientset, fakeAws, time.Second, nil, []string{}, 0, 0, 1, false)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			tc.deleteNode(testcase.obj)
+
+			if !testcase.wantQueue {
+				if tc.workqueue.Len() != 0 {
+					t.Fatalf("expected empty work queue, got %d items", tc.workqueue.Len())
+				}
+				return
+			}
+			if tc.workqueue.Len() != 1 {
+				t.Fatalf("invalid work queue length, expected 1, got %d", tc.workqueue.Len())
+			}
+			queued, _ := tc.workqueue.Get()
+			want := workItem{name: "node0", providerID: "i-0001", action: deleteTag}
+			if queued != want {
+				t.Errorf("unexpected work item, expected %v, got %v", want, queued)
+			}
+		})
+	}
 }
 
 func Test_isInitialTag(t *testing.T) {
