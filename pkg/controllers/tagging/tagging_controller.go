@@ -177,10 +177,7 @@ func NewTaggingController(
 
 			tc.enqueueNode(node, addTag)
 		},
-		DeleteFunc: func(obj interface{}) {
-			node := obj.(*v1.Node)
-			tc.enqueueNode(node, deleteTag)
-		},
+		DeleteFunc: tc.deleteNode,
 	})
 
 	return tc, nil
@@ -406,6 +403,25 @@ func (tc *Controller) untagEc2Instance(ctx context.Context, node *taggingControl
 	klog.Infof("Successfully untagged %s with %v", instanceID, tc.tags)
 
 	return nil
+}
+
+// deleteNode also accepts a cache.DeletedFinalStateUnknown, which the informer
+// passes when it learns about the delete from a relist.
+func (tc *Controller) deleteNode(obj interface{}) {
+	node, ok := obj.(*v1.Node)
+	if !ok {
+		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone %#v", obj))
+			return
+		}
+		node, ok = tombstone.Obj.(*v1.Node)
+		if !ok {
+			utilruntime.HandleError(fmt.Errorf("tombstone contained object that is not a Node %#v", obj))
+			return
+		}
+	}
+	tc.enqueueNode(node, deleteTag)
 }
 
 // enqueueNode takes in the object and an
