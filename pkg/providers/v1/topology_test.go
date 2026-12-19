@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/stretchr/testify/mock"
 	"k8s.io/cloud-provider-aws/pkg/providers/v1/config"
@@ -33,6 +34,7 @@ func TestDoesInstanceTypeRequireResponse(t *testing.T) {
 		"p3dn.24xlarge", "p4d.24xlarge", "p4de.24xlarge", "p5.48xlarge", "p5e.48xlarge", "p5en.48xlarge", "p6e-gb200.36xlarge",
 		"trn1.2xlarge", "trn1.32xlarge", "trn1n.32xlarge", "trn2.48xlarge", "trn2u.48xlarge",
 		"p6-b200.48xlarge",
+		"g6e.xlarge", "g6e.48xlarge", "g7e.2xlarge", "g7e.48xlarge",
 	}
 	t.Run("Should return true for instance types that require response", func(t *testing.T) {
 		topologyManager := NewInstanceTopologyManager(nil, &config.CloudConfig{})
@@ -45,7 +47,7 @@ func TestDoesInstanceTypeRequireResponse(t *testing.T) {
 
 	instanceTypesNoRequireResponse := []string{
 		"m6g.large", "t3.large", "c3.large", "m5.large",
-		"inf2.48xlarge",
+		"inf2.48xlarge", "g5.xlarge", "g6.xlarge", "g4dn.xlarge", "c8a.12xlarge", "m9g.metal", "r9g.48xlarge",
 	}
 	t.Run("Should return false for instance types that don't require response", func(t *testing.T) {
 		topologyManager := NewInstanceTopologyManager(nil, &config.CloudConfig{})
@@ -95,7 +97,7 @@ func TestGetNodeTopology(t *testing.T) {
 
 		// Loop multiple times to check cache use
 		for i := 0; i < 2; i++ {
-			topology, err := topologyManager.GetNodeTopology(context.TODO(), "some-type", "some-region", "some-id")
+			topology, err := topologyManager.GetNodeTopology(context.TODO(), "trn2.48xlarge", "some-region", "some-id")
 			if err != nil {
 				t.Errorf("Should not error getting node topology: %s", err)
 			}
@@ -107,15 +109,12 @@ func TestGetNodeTopology(t *testing.T) {
 		mockedEC2.AssertNumberOfCalls(t, "DescribeInstanceTopology", 1)
 	})
 
-	t.Run("Should handle unsupported instance types and utilize cache", func(t *testing.T) {
+	t.Run("Should not call EC2 for instance types that don't require a response", func(t *testing.T) {
 		mockedEC2 := MockedFakeEC2{}
 		topologyManager := NewInstanceTopologyManager(&mockedEC2, &config.CloudConfig{})
 
-		mockedEC2.On("DescribeInstanceTopology", mock.Anything, mock.Anything).Return([]types.InstanceTopology{}, nil)
-
-		// Loop multiple times to check cache use
-		for i := 0; i < 2; i++ {
-			topology, err := topologyManager.GetNodeTopology(context.TODO(), "some-type", "some-region", "some-id")
+		for _, instanceType := range []string{"m5.large", "c8a.12xlarge", "m9g.metal", "r9g.48xlarge", "g5.xlarge"} {
+			topology, err := topologyManager.GetNodeTopology(context.TODO(), instanceType, "some-region", "some-id")
 			if err != nil {
 				t.Errorf("Should not error getting node topology: %s", err)
 			}
@@ -124,7 +123,26 @@ func TestGetNodeTopology(t *testing.T) {
 			}
 		}
 
-		mockedEC2.AssertNumberOfCalls(t, "DescribeInstanceTopology", 1)
+		mockedEC2.AssertNumberOfCalls(t, "DescribeInstanceTopology", 0)
+	})
+
+	t.Run("Should return the topology for instance types that require a response", func(t *testing.T) {
+		mockedEC2 := MockedFakeEC2{}
+		topologyManager := NewInstanceTopologyManager(&mockedEC2, &config.CloudConfig{})
+
+		mockedEC2.On("DescribeInstanceTopology", mock.Anything, mock.Anything).Return([]types.InstanceTopology{{InstanceId: awssdk.String("some-id")}}, nil)
+
+		for _, instanceType := range []string{"g6e.xlarge", "g7e.48xlarge", "p5.48xlarge", "trn2.48xlarge", "hpc7g.16xlarge"} {
+			topology, err := topologyManager.GetNodeTopology(context.TODO(), instanceType, "some-region", "some-id")
+			if err != nil {
+				t.Errorf("Should not error getting node topology: %s", err)
+			}
+			if topology == nil {
+				t.Errorf("Expected a topology for %s", instanceType)
+			}
+		}
+
+		mockedEC2.AssertNumberOfCalls(t, "DescribeInstanceTopology", 5)
 	})
 
 	t.Run("Should handle unsupported instance IDs and utilize cache", func(t *testing.T) {
@@ -157,7 +175,7 @@ func TestGetNodeTopology(t *testing.T) {
 
 		// Loop multiple times to check cache use
 		for i := 0; i < 2; i++ {
-			topology, err := topologyManager.GetNodeTopology(context.TODO(), "some-type", "some-region", "some-id")
+			topology, err := topologyManager.GetNodeTopology(context.TODO(), "trn2.48xlarge", "some-region", "some-id")
 			if err != nil {
 				t.Errorf("Should not error getting node topology: %s", err)
 			}
@@ -178,7 +196,7 @@ func TestGetNodeTopology(t *testing.T) {
 
 		// Loop multiple times to check cache use
 		for i := 0; i < 2; i++ {
-			_, err := topologyManager.GetNodeTopology(context.TODO(), "some-type", "some-region", "some-id")
+			_, err := topologyManager.GetNodeTopology(context.TODO(), "trn2.48xlarge", "some-region", "some-id")
 			if err == nil {
 				t.Errorf("Should return error getting node topology: %s", err)
 			}
@@ -194,7 +212,7 @@ func TestGetNodeTopology(t *testing.T) {
 		mockedEC2.On("DescribeInstanceTopology", mock.Anything, mock.Anything).Return(nil,
 			services.NewMockAPIError("NOPE", "Nice try."))
 
-		_, err := topologyManager.GetNodeTopology(context.TODO(), "some-type", "some-region", "some-id")
+		_, err := topologyManager.GetNodeTopology(context.TODO(), "trn2.48xlarge", "some-region", "some-id")
 		if err == nil {
 			t.Errorf("Should have gotten an error")
 		}

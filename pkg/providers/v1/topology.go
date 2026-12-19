@@ -40,7 +40,7 @@ we get a response, so we can track known instance types that we expect to get a 
 
 https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-topology-prerequisites.html
 */
-var defaultSupportedTopologyInstanceTypePattern = regexp.MustCompile(`^(hpc|trn|p)[0-9]+[a-z]*(-[a-z0-9]+)?(\.[0-9a-z]*)$`)
+var defaultSupportedTopologyInstanceTypePattern = regexp.MustCompile(`^((hpc|trn|p)[0-9]+[a-z]*|g[0-9]+e)(-[a-z0-9]+)?(\.[0-9a-z]*)$`)
 
 // stringKeyFunc is a string as cache key function
 func topStringKeyFunc(obj interface{}) (string, error) {
@@ -148,6 +148,11 @@ func (t *instanceTopologyManager) addUnsupported(key string) {
 func (t *instanceTopologyManager) mightSupportTopology(instanceID string, instanceType string, region string) bool {
 	// In the case of fargate and possibly other variants, the instance type will be empty.
 	if len(instanceType) == 0 {
+		return false
+	}
+
+	// Skip the EC2 call for instance types that are not expected to have a topology.
+	if !t.DoesInstanceTypeRequireResponse(instanceType) {
 		return false
 	}
 
